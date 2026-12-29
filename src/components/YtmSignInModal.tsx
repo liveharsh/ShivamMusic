@@ -31,6 +31,16 @@ export const YtmSignInModal: React.FC<YtmSignInModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [browserMsg, setBrowserMsg] = useState<string>('');
   const [polling, setPolling] = useState(false);
+  const availableBrowsers = account.availableBrowsers || [];
+  const [selectedBrowser, setSelectedBrowser] = useState<string>(
+    availableBrowsers.find((b) => b.id === 'brave')?.id || availableBrowsers[0]?.id || 'brave',
+  );
+
+  useEffect(() => {
+    if (availableBrowsers.length && !availableBrowsers.some((b) => b.id === selectedBrowser)) {
+      setSelectedBrowser(availableBrowsers.find((b) => b.id === 'brave')?.id || availableBrowsers[0].id);
+    }
+  }, [availableBrowsers.map((b) => b.id).join(',')]);
 
   // Poll backend while 1-click browser login window is open
   useEffect(() => {
@@ -57,7 +67,7 @@ export const YtmSignInModal: React.FC<YtmSignInModalProps> = ({
     setError(null);
     setBusy(true);
     try {
-      const res = await api.startBrowserLogin();
+      const res = await api.startBrowserLogin(selectedBrowser);
       setBrowserMsg(res.message || 'Login window khul rahi hai...');
       if (res.state === 'error') {
         setError(res.message);
@@ -233,10 +243,26 @@ export const YtmSignInModal: React.FC<YtmSignInModalProps> = ({
                   </div>
                 )}
 
+                {availableBrowsers.length > 0 && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <span className="t-label-sm" style={{ color: 'var(--on-surface-variant)' }}>Browser choose karein:</span>
+                    {availableBrowsers.map((b) => (
+                      <button
+                        key={b.id}
+                        type="button"
+                        className={`pill-chip ${selectedBrowser === b.id ? 'active' : ''}`}
+                        onClick={() => setSelectedBrowser(b.id)}
+                      >
+                        {b.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 <div style={{ display: 'flex', gap: 10 }}>
                   {!polling ? (
                     <button className="btn-primary" style={{ flex: 1 }} disabled={busy} onClick={handleBrowserLogin}>
-                      <PrismIcon name="Login" size={17} /> Open Google / YouTube Music Login
+                      <PrismIcon name="Login" size={17} /> Open {availableBrowsers.find((b) => b.id === selectedBrowser)?.name || 'Browser'} YouTube Music Login
                     </button>
                   ) : (
                     <button className="btn-secondary" style={{ flex: 1 }} onClick={() => { api.cancelBrowserLogin(); setPolling(false); }}>
@@ -245,17 +271,17 @@ export const YtmSignInModal: React.FC<YtmSignInModalProps> = ({
                   )}
                 </div>
                 <div className="t-body-sm" style={{ color: 'var(--on-surface-variant)' }}>
-                  Agar Google popup window me login block kare ("browser may not be secure"), to upar <b>Use Cookie</b> tab choose karein — wo 100% kaam karta hai (Prism app ki tarah).
+                  <b>Brave tip:</b> Agar Google login window block kare ya Brave Shields login roke, to address bar ke sher (Shields) icon par click karke Shields OFF karein — ya upar <b>Use Cookie</b> tab use karein (100% kaam karta hai).
                 </div>
               </div>
             ) : (
               <form onSubmit={handleCookieSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                 <div style={{ background: 'var(--tile-surface)', padding: 14, borderRadius: 14, fontSize: 12.8, lineHeight: 1.55, color: 'var(--on-surface-variant)' }}>
-                  <b style={{ color: 'var(--on-surface)' }}>3 easy steps (exact Prism method):</b>
+                  <b style={{ color: 'var(--on-surface)' }}>3 easy steps (Brave / Chrome / Edge — exact Prism method):</b>
                   <ol style={{ margin: '6px 0 0', paddingLeft: 18 }}>
-                    <li>Apne normal Chrome/Edge me <b>music.youtube.com</b> khol ke login karein.</li>
-                    <li><b>F12</b> dabao → <b>Network</b> tab → kisi bhi <code>browse</code> ya <code>music.youtube.com</code> request par click karo → <b>Request Headers</b> me <code>cookie</code> ki value copy karo.</li>
-                    <li>Neeche paste karke <b>Connect & Sync</b> dabao (raw header, Cookie-Editor JSON, ya <code>cookies.txt</code> teeno supported!).</li>
+                    <li>Apne <b>Brave</b> / Chrome / Edge me <b>music.youtube.com</b> khol ke login karein (Brave me zaroorat ho to <b>Shields OFF</b> rakhein).</li>
+                    <li><b>F12</b> dabao → <b>Network</b> tab → kisi bhi <code>browse</code> request par click karo → <b>Request Headers</b> me <code>cookie</code> copy karo (<b>Copy Request Headers</b>, <b>Copy as cURL</b>, ya <b>Cookie-Editor JSON</b> sab chalega!).</li>
+                    <li>Neeche paste karke <b>Connect & Sync</b> dabao.</li>
                   </ol>
                 </div>
 

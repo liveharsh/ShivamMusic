@@ -76,6 +76,7 @@ export interface YtmAccountInfo {
     state: 'idle' | 'opening' | 'waiting' | 'success' | 'error';
     message: string;
   };
+  availableBrowsers?: { id: string; name: string }[];
 }
 
 export interface SongItem {

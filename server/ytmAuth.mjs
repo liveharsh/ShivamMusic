@@ -52,8 +52,9 @@ export function clearAuth() {
 
 export function publicAccountInfo() {
   const a = loadAuth();
+  const availableBrowsers = listInstalledBrowsers().map(({ id, name }) => ({ id, name }));
   if (!a?.cookie) {
-    return { signedIn: false, browserStatus };
+    return { signedIn: false, browserStatus, availableBrowsers };
   }
   return {
     signedIn: true,
@@ -63,6 +64,7 @@ export function publicAccountInfo() {
     authUser: a.authUser ?? 0,
     lastSyncAt: a.lastSyncAt || null,
     browserStatus,
+    availableBrowsers,
   };
 }
 
@@ -70,41 +72,95 @@ export function getBrowserLoginStatus() {
   return browserStatus;
 }
 
-// ---------- COOKIE PARSING (Raw Header, JSON export, or Netscape cookies.txt) ----------
+function buildDedupedCookieHeader(list = []) {
+  // Prioritize YouTube Music > YouTube > Google domains when duplicate cookie names exist
+  const scoreDomain = (d = '') => {
+    const dom = String(d || '').toLowerCase();
+    if (dom === 'music.youtube.com') return 4;
+    if (dom === '.youtube.com' || dom.endsWith('.youtube.com')) return 3;
+    if (dom === 'youtube.com') return 2;
+    if (dom.includes('google.com')) return 1;
+    return 0;
+  };
+  const best = new Map();
+  for (const c of list) {
+    if (!c?.name || typeof c.value === 'undefined') continue;
+    const score = c.domain ? scoreDomain(c.domain) : 3;
+    if (c.domain && score === 0) continue;
+    const prev = best.get(c.name);
+    if (!prev || score >= prev.score) {
+      best.set(c.name, { value: String(c.value), score });
+    }
+  }
+  return [...best.entries()].map(([k, v]) => `${k}=${v.value}`).join('; ');
+}
+
+// ---------- COOKIE PARSING (Raw Header, DevTools Headers/cURL, JSON export, or Netscape cookies.txt) ----------
 export function normalizeCookieInput(raw = '') {
   const text = String(raw || '').trim();
   if (!text) return '';
 
-  // 1. JSON array (from EditThisCookie / Cookie-Editor extensions)
+  // 1. JSON array / object (from Cookie-Editor / EditThisCookie extensions in Brave/Chrome/Edge)
   if (text.startsWith('[') || text.startsWith('{')) {
     try {
       const parsed = JSON.parse(text);
       const list = Array.isArray(parsed) ? parsed : parsed?.cookies || [];
-      const pairs = list
-        .filter((c) => c?.name && typeof c?.value !== 'undefined')
-        .map((c) => `${c.name}=${c.value}`);
-      if (pairs.length) return pairs.join('; ');
+      const header = buildDedupedCookieHeader(list);
+      if (header) return header;
     } catch {}
   }
 
-  // 2. Netscape cookies.txt format (tab-separated)
+  // 2. Copy as cURL (Brave/Chrome/Edge DevTools)
+  const curlCookie =
+    text.match(/(?:^|\s)(?:-b|--cookie)\s+["']([^"']+)["']/i) ||
+    text.match(/-H\s+["']cookie:\s*([^"']+)["']/i) ||
+    text.match(/\^?"cookie:\s*([^\r\n"^]+)/i);
+  if (curlCookie?.[1]) {
+    return buildDedupedCookieHeader(
+      curlCookie[1].split(';').map((p) => {
+        const idx = p.indexOf('=');
+        return idx > 0 ? { name: p.slice(0, idx).trim(), value: p.slice(idx + 1).trim() } : null;
+      }),
+    );
+  }
+
+  // 3. Copy Request Headers block (multi-line containing "cookie: ...")
+  const headerLine = text.match(/^\s*cookie:\s*(.+)$/im);
+  if (headerLine?.[1] && text.includes('\n')) {
+    return buildDedupedCookieHeader(
+      headerLine[1].split(';').map((p) => {
+        const idx = p.indexOf('=');
+        return idx > 0 ? { name: p.slice(0, idx).trim(), value: p.slice(idx + 1).trim() } : null;
+      }),
+    );
+  }
+
+  // 4. Netscape cookies.txt format (tab-separated)
   if (text.includes('\t') && (text.includes('youtube.com') || text.includes('google.com'))) {
-    const pairs = [];
+    const list = [];
     for (const line of text.split(/\r?\n/)) {
       const t = line.trim();
       if (!t || t.startsWith('#')) continue;
       const cols = t.split('\t');
-      if (cols.length >= 7) pairs.push(`${cols[5]}=${cols[6]}`);
+      if (cols.length >= 7) list.push({ domain: cols[0], name: cols[5], value: cols[6] });
     }
-    if (pairs.length) return pairs.join('; ');
+    const header = buildDedupedCookieHeader(list);
+    if (header) return header;
   }
 
-  // 3. Raw Cookie header (strip optional "cookie:" prefix & newlines)
-  return text
+  // 5. Raw Cookie header (strip optional "cookie:" prefix, surrounding quotes, & newlines)
+  const cleaned = text
     .replace(/^cookie:\s*/i, '')
+    .replace(/^["']|["']$/g, '')
     .replace(/\r?\n+/g, '; ')
     .replace(/\s{2,}/g, ' ')
     .trim();
+  return buildDedupedCookieHeader(
+    cleaned.split(';').map((p) => {
+      const idx = p.indexOf('=');
+      return idx > 0 ? { name: p.slice(0, idx).trim(), value: p.slice(idx + 1).trim() } : null;
+    }),
+  );
 }
 
 export function cookieMap(cookieStr = '') {
@@ -562,15 +618,43 @@ export async function toggleYtmLike(videoId, like = true) {
   return true;
 }
 
-// ---------- 1-CLICK WINDOWS BROWSER SIGN-IN (Edge / Chrome + local CDP cookie grab) ----------
-function findBrowserExe() {
-  const candidates = [
-    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
-    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+// ---------- 1-CLICK WINDOWS BROWSER SIGN-IN (Brave / Chrome / Edge + local CDP cookie grab) ----------
+export function listInstalledBrowsers() {
+  const localAppData = process.env.LOCALAPPDATA || '';
+  const specs = [
+    {
+      id: 'brave',
+      name: 'Brave',
+      paths: [
+        path.join(localAppData, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+        'C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe',
+        'C:\\Program Files (x86)\\BraveSoftware\\Brave-Browser\\Application\\brave.exe',
+      ],
+    },
+    {
+      id: 'chrome',
+      name: 'Chrome',
+      paths: [
+        'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+        'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+        path.join(localAppData, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      ],
+    },
+    {
+      id: 'edge',
+      name: 'Edge',
+      paths: [
+        'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+        'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+      ],
+    },
   ];
-  return candidates.find((p) => fs.existsSync(p)) || null;
+  const found = [];
+  for (const spec of specs) {
+    const exe = spec.paths.find((p) => p && fs.existsSync(p));
+    if (exe) found.push({ id: spec.id, name: spec.name, exe });
+  }
+  return found;
 }
 
 export function stopBrowserLogin() {
@@ -583,27 +667,62 @@ export function stopBrowserLogin() {
   }
 }
 
-export async function startBrowserLogin() {
-  const exe = findBrowserExe();
-  if (!exe) {
-    browserStatus = { state: 'error', message: 'Edge ya Chrome nahi mila. Please "Use Cookie" tab use karein.' };
+async function grabCookiesOverCdp(wsUrl) {
+  const send = (method, params = {}) =>
+    new Promise((resolve) => {
+      const ws = new WebSocket(wsUrl);
+      const timer = setTimeout(() => { try { ws.close(); } catch {} resolve([]); }, 3500);
+      ws.onopen = () => {
+        ws.send(JSON.stringify({ id: 1, method, params }));
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(String(ev.data));
+          if (msg.id === 1) {
+            clearTimeout(timer);
+            ws.close();
+            resolve(msg.result?.cookies || []);
+          }
+        } catch {}
+      };
+      ws.onerror = () => { clearTimeout(timer); resolve([]); };
+    });
+
+  let cookies = await send('Network.getAllCookies');
+  if (!cookies.length) cookies = await send('Storage.getCookies');
+  return cookies;
+}
+
+export async function startBrowserLogin(preferredBrowser = '') {
+  const browsers = listInstalledBrowsers();
+  const chosen =
+    browsers.find((b) => b.id === String(preferredBrowser || '').toLowerCase()) ||
+    browsers[0] ||
+    null;
+
+  if (!chosen) {
+    browserStatus = {
+      state: 'error',
+      message: 'Brave, Chrome ya Edge nahi mila (cloud server par browser window nahi khulti). Please "Use Cookie" tab use karein.',
+    };
     return browserStatus;
   }
 
   stopBrowserLogin();
-  ensureDir(LOGIN_PROFILE_DIR);
+  const profileDir = path.join(DATA_DIR, `ytm-browser-profile-${chosen.id}`);
+  ensureDir(profileDir);
 
   const port = 9335;
-  browserStatus = { state: 'opening', message: 'Google / YouTube Music login window khul rahi hai...' };
+  browserStatus = { state: 'opening', message: `${chosen.name} me Google / YouTube Music login window khul rahi hai...` };
 
   const child = spawn(
-    exe,
+    chosen.exe,
     [
-      `--user-data-dir=${LOGIN_PROFILE_DIR}`,
+      `--user-data-dir=${profileDir}`,
       `--remote-debugging-port=${port}`,
       '--no-first-run',
       '--no-default-browser-check',
-      '--window-size=1000,760',
+      '--window-size=1040,780',
       'https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fmusic.youtube.com%2F',
     ],
     { detached: false, stdio: 'ignore' },
@@ -613,64 +732,67 @@ export async function startBrowserLogin() {
   child.on('exit', () => {
     activeBrowser = null;
     if (browserStatus.state === 'opening' || browserStatus.state === 'waiting') {
-      browserStatus = { state: 'idle', message: 'Login window band ho gayi.' };
+      browserStatus = { state: 'idle', message: `${chosen.name} login window band ho gayi.` };
     }
   });
 
   // Poll CDP cookies asynchronously
   (async () => {
     const deadline = Date.now() + 5 * 60 * 1000;
-    browserStatus = { state: 'waiting', message: 'Window me Google account se login karein — jaise hi login hoga, cookies apne aap sync ho jayengi!' };
+    browserStatus = {
+      state: 'waiting',
+      message: `${chosen.name} window me login karein — login hote hi cookies apne aap sync ho jayengi! (Agar Brave me login issue aaye to Shields OFF karein.)`,
+    };
 
+    let lastErrMsg = '';
     while (Date.now() < deadline && activeBrowser) {
       await new Promise((r) => setTimeout(r, 2000));
       if (!activeBrowser) break;
       try {
         const tabs = await fetch(`http://127.0.0.1:${port}/json/list`).then((r) => r.json());
-        const target = tabs.find((t) => t.webSocketDebuggerUrl && /youtube\.com|google\.com/i.test(t.url || '')) || tabs.find((t) => t.webSocketDebuggerUrl);
+        const target =
+          tabs.find((t) => t.webSocketDebuggerUrl && /music\.youtube\.com/i.test(t.url || '')) ||
+          tabs.find((t) => t.webSocketDebuggerUrl && /youtube\.com|google\.com/i.test(t.url || '')) ||
+          tabs.find((t) => t.webSocketDebuggerUrl);
         if (!target) continue;
 
-        const cookies = await new Promise((resolve) => {
-          const ws = new WebSocket(target.webSocketDebuggerUrl);
-          const timer = setTimeout(() => { try { ws.close(); } catch {} resolve([]); }, 3000);
-          ws.onopen = () => {
-            ws.send(JSON.stringify({ id: 1, method: 'Network.getAllCookies' }));
-          };
-          ws.onmessage = (ev) => {
-            try {
-              const msg = JSON.parse(String(ev.data));
-              if (msg.id === 1) {
-                clearTimeout(timer);
-                ws.close();
-                resolve(msg.result?.cookies || []);
-              }
-            } catch {}
-          };
-          ws.onerror = () => { clearTimeout(timer); resolve([]); };
-        });
-
-        const relevant = cookies.filter((c) => /youtube\.com|google\.com/i.test(c.domain || ''));
-        const header = relevant.map((c) => `${c.name}=${c.value}`).join('; ');
+        const cookies = await grabCookiesOverCdp(target.webSocketDebuggerUrl);
+        const header = buildDedupedCookieHeader(cookies);
         if (hasAuthCookie(header)) {
-          // Wait briefly so all YouTube Music session cookies finish setting
-          const onYtm = tabs.some((t) => (t.url || '').includes('music.youtube.com'));
+          const onYtm = tabs.some((t) => /music\.youtube\.com/i.test(t.url || ''));
           if (!onYtm) continue;
-          try {
-            const info = await fetchAccountInfo({ cookie: header, authUser: 0 });
+
+          browserStatus = { state: 'waiting', message: `${chosen.name} se cookies mil gayi — account verify ho raha hai...` };
+          let verified = null;
+          for (const authUser of [0, 1]) {
+            try {
+              const info = await fetchAccountInfo({ cookie: header, authUser });
+              verified = { info, authUser };
+              break;
+            } catch (e) {
+              lastErrMsg = e.message || String(e);
+            }
+          }
+          if (verified) {
             saveAuth({
               cookie: header,
-              authUser: 0,
-              name: info.name,
-              email: info.email,
-              avatar: info.avatar,
+              authUser: verified.authUser,
+              name: verified.info.name,
+              email: verified.info.email,
+              avatar: verified.info.avatar,
               signedInAt: Date.now(),
               lastSyncAt: null,
             });
-            browserStatus = { state: 'success', message: `Signed in as ${info.name}!` };
+            browserStatus = { state: 'success', message: `Signed in as ${verified.info.name}!` };
             stopBrowserLogin();
             return;
-          } catch {
-            // Keep polling until music.youtube.com finishes session redirect
+          }
+          if (lastErrMsg) {
+            console.warn('[ytmAuth] CDP verify retry:', lastErrMsg);
+            browserStatus = {
+              state: 'waiting',
+              message: `${chosen.name} login mila par verify retry ho raha hai (${lastErrMsg}). Agar ruka rahe to "Use Cookie" tab use karein.`,
+            };
           }
         }
       } catch {

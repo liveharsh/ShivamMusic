@@ -94,7 +94,12 @@ export const api = {
   },
   videoUrl: (videoId: string) => `/api/video/${encodeURIComponent(videoId)}`,
   authStatus: () => getJson<YtmAccountInfo>('/api/auth/status'),
-  startBrowserLogin: () => fetch('/api/auth/browser/start', { method: 'POST' }).then((r) => r.json()),
+  startBrowserLogin: (browser?: string) =>
+    fetch('/api/auth/browser/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(browser ? { browser } : {}),
+    }).then((r) => r.json()),
   cancelBrowserLogin: () => fetch('/api/auth/browser/cancel', { method: 'POST' }).then((r) => r.json()),
   connectCookie: async (cookie: string, authUser = 0) => {
     const r = await fetch('/api/auth/cookie', {

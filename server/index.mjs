@@ -1100,8 +1100,8 @@ app.get('/api/auth/status', (_req, res) => {
   res.json(publicAccountInfo());
 });
 
-app.post('/api/auth/browser/start', async (_req, res) => {
-  const status = await startBrowserLogin();
+app.post('/api/auth/browser/start', async (req, res) => {
+  const status = await startBrowserLogin(req.body?.browser || '');
   res.json(status);
 });
 

@@ -660,6 +660,9 @@ function pickAudioFormat(formats, quality = 'HIGH') {
   return sorted[0];
 }
 
+const lastStreamErrors = new Map(); // videoId -> { msg, status, at }
+let lastGlobalStreamError = null;
+
 async function resolveStream(videoId, quality = 'HIGH', forceFreshVisitor = false) {
   const key = `${videoId}::${quality}`;
   if (!forceFreshVisitor) {
@@ -667,7 +670,9 @@ async function resolveStream(videoId, quality = 'HIGH', forceFreshVisitor = fals
     if (cached && cached.expiresAt > Date.now() + 60_000) return cached;
   }
 
-  // Primary: Prism's exact VISIONOS player (serves full songs from byte 0 to EOF with zero 1MB cap)
+  const errors = [];
+
+  // 1. Primary: Prism's exact VISIONOS player (serves full songs from byte 0 to EOF with zero 1MB cap)
   try {
     let visitor = await getVisionVisitor(forceFreshVisitor);
     let pl = await visionOsPost('player', { videoId, contentCheckOk: true, racyCheckOk: true }, visitor);
@@ -694,36 +699,110 @@ async function resolveStream(videoId, quality = 'HIGH', forceFreshVisitor = fals
         durationSec: Number(pl?.videoDetails?.lengthSeconds || 0),
         userAgent: VISIONOS_UA,
         visitor,
+        source: 'VISIONOS',
         expiresAt: Date.now() + 2 * 60 * 60 * 1000,
       };
       streamCache.set(key, resolved);
+      lastStreamErrors.delete(videoId);
       return resolved;
     }
+    const status = pl?.playabilityStatus?.status || 'NO_STREAM';
+    const reason = pl?.playabilityStatus?.reason || 'No playable audio format';
+    errors.push(`VISIONOS: ${status} (${reason})`);
+    console.warn(`[resolveStream] ${videoId} VISIONOS failed:`, status, reason);
   } catch (err) {
-    // Fall through to youtubei.js backup
+    errors.push(`VISIONOS: ${err.message}`);
+    console.warn(`[resolveStream] ${videoId} VISIONOS error:`, err.message);
   }
 
-  // Backup: youtubei.js IOS client
-  const yt = await getYt();
-  const iosUa = 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)';
-  const info = await yt.getBasicInfo(videoId, { client: 'IOS' });
-  const pick = pickAudioFormat(info.streaming_data?.adaptive_formats, quality);
-  if (!pick) throw new Error('Could not resolve playable audio stream');
-  const mimeFull = pick.mime_type || 'audio/mp4';
-  const resolved = {
-    url: pick.url,
-    mimeType: mimeFull.split(';')[0],
-    bitrate: pick.bitrate || 128000,
-    codec: mimeFull.includes('opus') ? 'Opus' : 'AAC',
-    qualityLabel: `${mimeFull.includes('opus') ? 'Opus' : 'AAC'} · ${Math.round((pick.bitrate || 128000) / 1000)} kbps`,
-    contentLength: Number(pick.content_length || 0),
-    durationSec: Number(info.basic_info?.duration || 0),
-    userAgent: iosUa,
-    expiresAt: Date.now() + 2 * 60 * 60 * 1000,
-  };
-  streamCache.set(key, resolved);
-  return resolved;
+  // 2. Authenticated backup: if user signed in with YouTube Music cookie, try authenticated player
+  if (loadAuth()?.cookie) {
+    try {
+      const pl = await ytmAuthPost('player', { videoId, contentCheckOk: true, racyCheckOk: true });
+      const pick = pickAudioFormat(pl?.streamingData?.adaptiveFormats, quality);
+      if (pl?.playabilityStatus?.status === 'OK' && pick) {
+        const mimeFull = pick.mimeType || 'audio/mp4';
+        const mimeType = mimeFull.split(';')[0];
+        const kbps = Math.round((pick.bitrate || 128000) / 1000);
+        const codec = mimeFull.includes('opus') ? 'Opus' : mimeFull.includes('mp4a') ? 'AAC' : 'Audio';
+        const resolved = {
+          url: pick.url,
+          mimeType,
+          bitrate: pick.bitrate || 128000,
+          codec,
+          qualityLabel: `${codec} · ${kbps} kbps`,
+          contentLength: Number(pick.contentLength || 0),
+          durationSec: Number(pl?.videoDetails?.lengthSeconds || 0),
+          userAgent:
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          source: 'AUTH_WEB_REMIX',
+          expiresAt: Date.now() + 90 * 60 * 1000,
+        };
+        streamCache.set(key, resolved);
+        lastStreamErrors.delete(videoId);
+        return resolved;
+      }
+      const status = pl?.playabilityStatus?.status || 'NO_STREAM';
+      const reason = pl?.playabilityStatus?.reason || 'No direct URL (ciphered)';
+      errors.push(`AUTH: ${status} (${reason})`);
+      console.warn(`[resolveStream] ${videoId} AUTH failed:`, status, reason);
+    } catch (err) {
+      errors.push(`AUTH: ${err.message}`);
+      console.warn(`[resolveStream] ${videoId} AUTH error:`, err.message);
+    }
+  }
+
+  // 3. Backup: youtubei.js IOS client
+  try {
+    const yt = await getYt();
+    const iosUa = 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)';
+    const info = await yt.getBasicInfo(videoId, { client: 'IOS' });
+    const pick = pickAudioFormat(info.streaming_data?.adaptive_formats, quality);
+    if (pick?.url) {
+      const mimeFull = pick.mime_type || 'audio/mp4';
+      const resolved = {
+        url: pick.url,
+        mimeType: mimeFull.split(';')[0],
+        bitrate: pick.bitrate || 128000,
+        codec: mimeFull.includes('opus') ? 'Opus' : 'AAC',
+        qualityLabel: `${mimeFull.includes('opus') ? 'Opus' : 'AAC'} · ${Math.round((pick.bitrate || 128000) / 1000)} kbps`,
+        contentLength: Number(pick.content_length || 0),
+        durationSec: Number(info.basic_info?.duration || 0),
+        userAgent: iosUa,
+        source: 'IOS',
+        expiresAt: Date.now() + 2 * 60 * 60 * 1000,
+      };
+      streamCache.set(key, resolved);
+      lastStreamErrors.delete(videoId);
+      return resolved;
+    }
+    const reason = info.playability_status?.reason || info.playability_status?.status || 'No playable IOS format';
+    errors.push(`IOS: ${reason}`);
+    console.warn(`[resolveStream] ${videoId} IOS failed:`, reason);
+  } catch (err) {
+    errors.push(`IOS: ${err.message}`);
+    console.warn(`[resolveStream] ${videoId} IOS error:`, err.message);
+  }
+
+  const combined = errors.join(' | ') || 'Could not resolve playable audio stream';
+  const isBotBlock = /bot|LOGIN_REQUIRED|Sign in to confirm/i.test(combined);
+  const friendly = isBotBlock
+    ? 'YouTube ne cloud server IP ko block kiya hai (bot check). Live site par YouTube Music cookie login karein ya local PC par chalayein.'
+    : combined;
+  lastGlobalStreamError = { videoId, error: combined, friendly, isBotBlock, at: Date.now() };
+  lastStreamErrors.set(videoId, lastGlobalStreamError);
+  throw new Error(friendly);
 }
+
+// Health & stream diagnostics endpoint (zero secrets exposed)
+app.get('/api/health', (_req, res) => {
+  res.json({
+    ok: true,
+    node: process.version,
+    signedIn: Boolean(loadAuth()?.cookie),
+    lastStreamError: lastGlobalStreamError,
+  });
+});
 
 app.get('/api/stream-info/:videoId', async (req, res) => {
   try {
@@ -734,13 +813,15 @@ app.get('/api/stream-info/:videoId', async (req, res) => {
       qualityLabel: info.qualityLabel,
       mimeType: info.mimeType,
       durationSec: info.durationSec,
+      source: info.source,
     });
   } catch (err) {
-    res.status(502).json({ error: err.message });
+    const meta = lastStreamErrors.get(req.params.videoId);
+    res.status(502).json({ error: err.message, isBotBlock: Boolean(meta?.isBotBlock) });
   }
 });
 
-const CHUNK_BYTES = 512 * 1024; // 512 KB bounded chunks bypass googlevideo 403 on open-ended Range
+const CHUNK_BYTES = 1024 * 1024; // 1 MB bounded slice per request for instant cloud proxy start & seeking
 
 app.get('/api/stream/:videoId', async (req, res) => {
   const videoId = req.params.videoId;
@@ -784,10 +865,11 @@ app.get('/api/stream/:videoId', async (req, res) => {
       if (eStr) reqEnd = parseInt(eStr, 10);
     }
 
-    // Fetch first bounded chunk to learn exact total size if missing & confirm 206
-    const firstEnd = reqEnd !== null ? Math.min(reqEnd, start + CHUNK_BYTES - 1) : start + CHUNK_BYTES - 1;
-    const firstResp = await fetchChunk(start, firstEnd);
+    // Return a fast bounded 1 MB slice on Range requests so cloud proxies (Render/Railway) never stall or truncate
+    const sliceEnd = reqEnd !== null ? Math.min(reqEnd, start + CHUNK_BYTES - 1) : start + CHUNK_BYTES - 1;
+    const firstResp = await fetchChunk(start, sliceEnd);
     if (!firstResp.ok && firstResp.status !== 206) {
+      console.warn(`[/api/stream] ${videoId} upstream HTTP ${firstResp.status}`);
       return res.status(firstResp.status).send(`Stream upstream error (${firstResp.status})`);
     }
 
@@ -797,57 +879,35 @@ app.get('/api/stream/:videoId', async (req, res) => {
       const m = cr.match(/\/(\d+)$/);
       if (m) total = parseInt(m[1], 10);
     }
-    const finalEnd = reqEnd !== null && total > 0 ? Math.min(reqEnd, total - 1) : total > 0 ? total - 1 : firstEnd;
-    const contentLength = finalEnd >= start ? finalEnd - start + 1 : undefined;
-
-    res.status(isRangeReq ? 206 : 200);
+    const finalEnd = total > 0 ? Math.min(sliceEnd, total - 1) : sliceEnd;
+    res.status(206);
     res.setHeader('Content-Type', firstResp.headers.get('content-type') || info.mimeType);
     res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('Cache-Control', 'no-store');
-    if (isRangeReq && total > 0) {
+    if (total > 0) {
       res.setHeader('Content-Range', `bytes ${start}-${finalEnd}/${total}`);
     }
-    if (contentLength) {
-      res.setHeader('Content-Length', String(contentLength));
-    }
+    const cl = firstResp.headers.get('content-length');
+    if (cl) res.setHeader('Content-Length', cl);
 
-    const pipeResp = async (upstream) => {
-      if (!upstream.body) return 0;
-      let sent = 0;
-      const reader = upstream.body.getReader();
-      try {
-        while (!closed) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          sent += value.byteLength;
-          if (!res.write(value)) {
-            await new Promise((resolve) => {
-              const onDrain = () => { res.off('close', onClose); resolve(); };
-              const onClose = () => { res.off('drain', onDrain); resolve(); };
-              res.once('drain', onDrain);
-              res.once('close', onClose);
-            });
-          }
+    if (!firstResp.body) return res.end();
+    const reader = firstResp.body.getReader();
+    try {
+      while (!closed) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!res.write(value)) {
+          await new Promise((resolve) => {
+            const onDrain = () => { res.off('close', onClose); resolve(); };
+            const onClose = () => { res.off('drain', onDrain); resolve(); };
+            res.once('drain', onDrain);
+            res.once('close', onClose);
+          });
         }
-      } finally {
-        if (closed) reader.cancel().catch(() => {});
       }
-      return sent;
-    };
-
-    const firstSent = await pipeResp(firstResp);
-    let cursor = start + firstSent;
-
-    // Stream remaining bounded chunks sequentially until finalEnd
-    while (!closed && cursor <= finalEnd) {
-      const end = Math.min(finalEnd, cursor + CHUNK_BYTES - 1);
-      const chunkResp = await fetchChunk(cursor, end);
-      if (!chunkResp.ok && chunkResp.status !== 206) break;
-      const sent = await pipeResp(chunkResp);
-      if (sent <= 0) break;
-      cursor += sent;
+    } finally {
+      if (closed) reader.cancel().catch(() => {});
     }
-
     if (!closed) res.end();
   } catch (err) {
     console.error('[/api/stream]', videoId, err.message);
@@ -1217,7 +1277,7 @@ if (fs.existsSync(DIST_DIR)) {
   });
 }
 
-app.listen(PORT, () => {
+app.listen(PORT, '0.0.0.0', () => {
   console.log(`\n  Shivam Music server running at http://localhost:${PORT}\n`);
   // Warm up Innertube in background
   getYt().then(() => console.log('  YouTube Music engine ready!')).catch((e) => console.warn('  Warm-up note:', e.message));

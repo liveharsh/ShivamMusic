@@ -341,7 +341,11 @@ export const App: React.FC = () => {
       api.streamInfo(song.id).then((info) => {
         if (info.qualityLabel) setQualityLabel(info.qualityLabel);
         if (info.durationSec && info.durationSec > 0) setDurationSec(info.durationSec);
-      }).catch(() => {});
+      }).catch((err: any) => {
+        setBuffering(false);
+        setPlaying(false);
+        if (err?.message) showToast(err.message);
+      });
     }
   }, [settings.audioQuality, settings.crossfadeSec]);
 
@@ -696,10 +700,20 @@ export const App: React.FC = () => {
         onPlaying={() => { setBuffering(false); setPlaying(true); }}
         onPause={() => setPlaying(false)}
         onEnded={handleNext}
-        onError={() => {
+        onError={async () => {
           setBuffering(false);
           setPlaying(false);
-          showToast('Stream failed to load — trying next track');
+          if (currentSong && !currentSong.isLocal) {
+            try {
+              const r = await fetch(`/api/stream-info/${encodeURIComponent(currentSong.id)}`);
+              const body = await r.json().catch(() => ({}));
+              if (!r.ok && body?.error) {
+                showToast(body.error);
+                return;
+              }
+            } catch {}
+          }
+          showToast('Stream failed to load — server log / connection check karein');
         }}
       />
 

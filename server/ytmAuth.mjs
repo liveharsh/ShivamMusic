@@ -31,6 +31,21 @@ export function loadAuth() {
   } catch (err) {
     console.error('[ytmAuth] failed reading auth:', err.message);
   }
+  if (process.env.YTM_COOKIE) {
+    const cookie = normalizeCookieInput(process.env.YTM_COOKIE);
+    if (hasAuthCookie(cookie)) {
+      authState = {
+        cookie,
+        authUser: Number(process.env.YTM_AUTH_USER || 0),
+        name: 'YouTube Music (ENV)',
+        email: '',
+        avatar: '',
+        signedInAt: Date.now(),
+        lastSyncAt: null,
+      };
+      return authState;
+    }
+  }
   authState = null;
   return null;
 }

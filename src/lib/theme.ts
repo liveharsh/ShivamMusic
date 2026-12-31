@@ -130,7 +130,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   scrubberThickness: 1,
   transportStyle: 'BUTTON',
   playRing: true,
-  visualizer: 'BARS',
+  visualizer: 'OFF',
   visualizerColor: 'SPECTRUM',
   showTrackLength: true,
   titleAlign: 'LEFT',

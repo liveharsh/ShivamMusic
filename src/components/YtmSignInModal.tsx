@@ -24,7 +24,7 @@ export const YtmSignInModal: React.FC<YtmSignInModalProps> = ({
   syncSummary,
   onToast,
 }) => {
-  const [tab, setTab] = useState<'browser' | 'cookie'>('browser');
+  const [tab, setTab] = useState<'browser' | 'cookie'>('cookie');
   const [cookie, setCookie] = useState('');
   const [authUser, setAuthUser] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -193,18 +193,18 @@ export const YtmSignInModal: React.FC<YtmSignInModalProps> = ({
           <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
             <div style={{ display: 'flex', gap: 8 }}>
               <button
-                className={`pill-chip ${tab === 'browser' ? 'active' : ''}`}
-                style={{ flex: 1, justifyContent: 'center', padding: '8px 12px' }}
-                onClick={() => setTab('browser')}
-              >
-                Sign in with Browser (Easy)
-              </button>
-              <button
                 className={`pill-chip ${tab === 'cookie' ? 'active' : ''}`}
                 style={{ flex: 1, justifyContent: 'center', padding: '8px 12px' }}
                 onClick={() => setTab('cookie')}
               >
-                Use Cookie (Always works)
+                Same Browser (No popup)
+              </button>
+              <button
+                className={`pill-chip ${tab === 'browser' ? 'active' : ''}`}
+                style={{ flex: 1, justifyContent: 'center', padding: '8px 12px' }}
+                onClick={() => setTab('browser')}
+              >
+                Separate Window (Optional)
               </button>
             </div>
 
@@ -277,12 +277,26 @@ export const YtmSignInModal: React.FC<YtmSignInModalProps> = ({
             ) : (
               <form onSubmit={handleCookieSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                 <div style={{ background: 'var(--tile-surface)', padding: 14, borderRadius: 14, fontSize: 12.8, lineHeight: 1.55, color: 'var(--on-surface-variant)' }}>
-                  <b style={{ color: 'var(--on-surface)' }}>3 easy steps (Brave / Chrome / Edge — exact Prism method):</b>
+                  <b style={{ color: 'var(--on-surface)' }}>Isi browser me login (koi dusri window ya incognito nahi):</b>
                   <ol style={{ margin: '6px 0 0', paddingLeft: 18 }}>
-                    <li>Apne <b>Brave</b> / Chrome / Edge me <b>music.youtube.com</b> khol ke login karein (Brave me zaroorat ho to <b>Shields OFF</b> rakhein).</li>
+                    <li>
+                      Isi browser me naye tab par{' '}
+                      <a
+                        href="https://music.youtube.com"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        style={{ color: 'var(--primary)', fontWeight: 600, textDecoration: 'underline' }}
+                      >
+                        music.youtube.com ↗
+                      </a>{' '}
+                      kholein (aapka normal signed-in account hi use hoga).
+                    </li>
                     <li><b>F12</b> dabao → <b>Network</b> tab → kisi bhi <code>browse</code> request par click karo → <b>Request Headers</b> me <code>cookie</code> copy karo (<b>Copy Request Headers</b>, <b>Copy as cURL</b>, ya <b>Cookie-Editor JSON</b> sab chalega!).</li>
                     <li>Neeche paste karke <b>Connect & Sync</b> dabao.</li>
                   </ol>
+                  <div style={{ marginTop: 8, fontSize: 11.5, opacity: 0.85 }}>
+                    Browser security ki wajah se koi bhi web page dusre tab ki Google cookies ya Google login iframe apne aap read nahi kar sakta.
+                  </div>
                 </div>
 
                 <textarea

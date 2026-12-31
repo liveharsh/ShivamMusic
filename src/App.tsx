@@ -4,6 +4,7 @@ import {
   AppSettings,
   BrowseItem,
   CanvasArtwork,
+  DjArc,
   FullPlayerTab,
   PlayedEntry,
   PlaylistItem,
@@ -21,6 +22,7 @@ import {
   extractArtworkColors,
 } from './lib/theme';
 import { api } from './lib/api';
+import { orderQueueForDj } from './lib/dj';
 import { ShivamAudioEngine } from './lib/audioEngine';
 import { DesktopTitleBar, DesktopSidebar, BottomPlayerBar } from './components/WindowChrome';
 import { FullPlayer } from './components/FullPlayer';
@@ -329,7 +331,9 @@ export const App: React.FC = () => {
     try {
       await audio.play();
       setPlaying(true);
-      if (settings.crossfadeSec > 0) engineRef.current?.fadeIn(Math.min(2000, settings.crossfadeSec * 250));
+      const fadeMs = settings.djMode ? 1800 : settings.crossfadeSec > 0 ? Math.min(2000, settings.crossfadeSec * 250) : 0;
+      if (fadeMs > 0) engineRef.current?.fadeIn(fadeMs);
+      else engineRef.current?.setVolume(muted ? 0 : volume);
     } catch (err: any) {
       if (err?.name !== 'AbortError') {
         console.warn('[playTrack]', err?.message);
@@ -347,7 +351,7 @@ export const App: React.FC = () => {
         if (err?.message) showToast(err.message);
       });
     }
-  }, [settings.audioQuality, settings.crossfadeSec]);
+  }, [settings.audioQuality, settings.crossfadeSec, settings.djMode, muted, volume]);
 
   const lastPlayedIdRef = useRef<string | null>(null);
   useEffect(() => {
@@ -458,6 +462,47 @@ export const App: React.FC = () => {
     a.currentTime = Math.max(0, Math.min(durationSec || sec, sec));
     setPositionSec(a.currentTime);
   }, [durationSec]);
+
+  const djFadedOutRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!settings.djMode || !playing || !currentSong || durationSec < 12) return;
+    const rem = durationSec - positionSec;
+    if (rem <= 3.2 && rem > 0.2 && djFadedOutRef.current !== currentSong.id) {
+      djFadedOutRef.current = currentSong.id;
+      engineRef.current?.fadeOut(2800);
+    } else if (rem > 5 && djFadedOutRef.current === currentSong.id) {
+      djFadedOutRef.current = null;
+      engineRef.current?.setVolume(muted ? 0 : volume);
+    }
+  }, [settings.djMode, playing, currentSong, durationSec, positionSec]);
+
+  const applyDjQueueOrder = useCallback((arc: DjArc) => {
+    setQueue((prev) => {
+      if (prev.length <= queueIndex + 2) return prev;
+      const head = prev.slice(0, queueIndex + 1);
+      const cur = prev[queueIndex] || null;
+      const upcoming = prev.slice(queueIndex + 1);
+      return [...head, ...orderQueueForDj(upcoming, cur, arc)];
+    });
+  }, [queueIndex]);
+
+  const handleToggleDj = useCallback((on: boolean) => {
+    const arc: DjArc = settings.djArc || 'STEADY';
+    setSettings((prev) => ({ ...prev, djMode: on }));
+    if (on) {
+      applyDjQueueOrder(arc);
+      showToast(`DJ Mode ON · ${arc === 'BUILD_UP' ? 'Build up' : arc === 'WIND_DOWN' ? 'Wind down' : 'Steady'} (smooth transitions)`);
+    } else {
+      engineRef.current?.setVolume(muted ? 0 : volume);
+      showToast('DJ Mode OFF');
+    }
+  }, [settings.djArc, applyDjQueueOrder, showToast, muted, volume]);
+
+  const handleSelectDjArc = useCallback((arc: DjArc) => {
+    setSettings((prev) => ({ ...prev, djMode: true, djArc: arc }));
+    applyDjQueueOrder(arc);
+    showToast(`DJ Mode · ${arc === 'BUILD_UP' ? 'Build up' : arc === 'WIND_DOWN' ? 'Wind down' : 'Steady'}`);
+  }, [applyDjQueueOrder, showToast]);
 
   const startRadio = useCallback(async (seed: Song) => {
     showToast(`Starting radio for ${seed.title}...`);
@@ -1080,6 +1125,8 @@ export const App: React.FC = () => {
               return copy;
             });
           }}
+          onToggleDj={handleToggleDj}
+          onSelectDjArc={handleSelectDjArc}
           onStartRadio={() => currentSong && startRadio(currentSong)}
           onAddToPlaylist={() => currentSong && setAddToPlSong(currentSong)}
           onOpenAlbum={(id, title) => navigate({ name: 'album', id, title })}

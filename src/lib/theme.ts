@@ -169,6 +169,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   libraryHiddenTabs: [],
 
   crossfadeSec: 0,
+  djMode: false,
+  djArc: 'STEADY',
   autoRadio: true,
   playbackSpeed: 1,
   explicitHide: false,

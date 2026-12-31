@@ -3,12 +3,14 @@ import {
   AppSettings,
   ArtistItem,
   CanvasArtwork,
+  DjArc,
   FullPlayerTab,
   LyricsData,
   MusicVideoMatchInfo,
   RepeatMode,
   Song,
 } from '../lib/types';
+import { djProfile } from '../lib/dj';
 import { coverBorderRadius, getSpectrumColors } from '../lib/theme';
 import { api, formatTime } from '../lib/api';
 import { ShivamAudioEngine } from '../lib/audioEngine';
@@ -51,6 +53,8 @@ interface FullPlayerProps {
   onSkipTo: (index: number) => void;
   onRemoveAt: (index: number) => void;
   onMoveQueue: (from: number, to: number) => void;
+  onToggleDj: (on: boolean) => void;
+  onSelectDjArc: (arc: DjArc) => void;
   onStartRadio: () => void;
   onAddToPlaylist: () => void;
   onOpenAlbum: (id: string, title: string) => void;
@@ -98,6 +102,8 @@ export const FullPlayer: React.FC<FullPlayerProps> = ({
   onSkipTo,
   onRemoveAt,
   onMoveQueue,
+  onToggleDj,
+  onSelectDjArc,
   onStartRadio,
   onAddToPlaylist,
   onOpenAlbum,
@@ -1024,6 +1030,7 @@ export const FullPlayer: React.FC<FullPlayerProps> = ({
               {[
                 { key: 'lyrics', icon: 'Lyrics', label: 'Lyrics', active: lyricsOpen, onClick: () => setLyricsOpen((v) => !v) },
                 { key: 'queue', icon: 'Queue', label: 'Queue', active: !panelHidden && activeTab === 'UP_NEXT', onClick: () => { setPanelHidden(false); onSelectTab('UP_NEXT'); } },
+                { key: 'dj', icon: 'Turntable', label: 'DJ Mode', active: Boolean(settings.djMode), onClick: () => onToggleDj(!settings.djMode) },
                 { key: 'sing', icon: 'Mic', label: 'Sing / Karaoke', active: settings.singOn, onClick: () => onUpdateSettings({ singOn: !settings.singOn }) },
                 { key: 'add', icon: 'PlaylistAdd', label: 'Add to playlist', active: false, onClick: onAddToPlaylist },
                 { key: 'radio', icon: 'Radio', label: 'Start radio', active: false, onClick: onStartRadio },
@@ -1219,13 +1226,90 @@ export const FullPlayer: React.FC<FullPlayerProps> = ({
 
               {activeTab === 'UP_NEXT' && (
                 <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                    <span className="t-label-sm" style={{ color: 'rgba(255,255,255,0.6)' }}>
-                      {queue.length} songs in queue
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                    <span className="t-label-sm" style={{ color: 'rgba(255,255,255,0.65)', letterSpacing: '0.04em' }}>
+                      UP NEXT · {queue.length}
                     </span>
                     <button onClick={onStartRadio} style={{ fontSize: 12, fontWeight: 500, color: '#fff' }}>
                       Start radio
                     </button>
+                  </div>
+
+                  {/* DJ Mode toggle & arc chips (exact Prism Desktop look!) */}
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 8,
+                      marginBottom: 12,
+                      paddingBottom: 12,
+                      borderBottom: '1px solid rgba(255,255,255,0.1)',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                      <span style={{ fontSize: 12.5, fontWeight: 500, color: 'rgba(255,255,255,0.92)' }}>
+                        DJ mode: in key order, beat-matched
+                      </span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={Boolean(settings.djMode)}
+                        aria-label="Toggle DJ mode"
+                        onClick={() => onToggleDj(!settings.djMode)}
+                        style={{
+                          width: 44,
+                          height: 24,
+                          borderRadius: 999,
+                          padding: 2,
+                          flexShrink: 0,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: settings.djMode ? 'flex-end' : 'flex-start',
+                          background: settings.djMode ? 'var(--spectrum-horiz-dark)' : 'rgba(255,255,255,0.18)',
+                          border: settings.djMode ? 'none' : '1px solid rgba(255,255,255,0.2)',
+                          transition: 'all 0.2s ease',
+                        }}
+                      >
+                        <span
+                          style={{
+                            width: 18,
+                            height: 18,
+                            borderRadius: '50%',
+                            background: '#fff',
+                            boxShadow: '0 1px 4px rgba(0,0,0,0.35)',
+                          }}
+                        />
+                      </button>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      {([
+                        { id: 'STEADY' as DjArc, label: 'Steady' },
+                        { id: 'BUILD_UP' as DjArc, label: 'Build up' },
+                        { id: 'WIND_DOWN' as DjArc, label: 'Wind down' },
+                      ]).map((chip) => {
+                        const activeArc = (settings.djArc || 'STEADY') === chip.id;
+                        return (
+                          <button
+                            key={chip.id}
+                            type="button"
+                            onClick={() => onSelectDjArc(chip.id)}
+                            style={{
+                              padding: '5px 11px',
+                              borderRadius: 999,
+                              fontSize: 12,
+                              fontWeight: 500,
+                              background: activeArc ? '#FFFFFF' : 'rgba(255,255,255,0.08)',
+                              color: activeArc ? '#111114' : 'rgba(255,255,255,0.82)',
+                              border: activeArc ? 'none' : '1px solid rgba(255,255,255,0.14)',
+                              opacity: settings.djMode || activeArc ? 1 : 0.72,
+                              transition: 'all 0.16s ease',
+                            }}
+                          >
+                            {chip.label}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                   <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 4 }}>
                     {playedIdx.length > 0 && (
@@ -1252,6 +1336,7 @@ export const FullPlayer: React.FC<FullPlayerProps> = ({
                           active={false}
                           played={false}
                           showLen={settings.queueLengths}
+                          djTag={settings.djMode ? (() => { const p = djProfile(s); return `${p.bpm} · ${p.keyLabel}`; })() : undefined}
                           onClick={() => onSkipTo(realIdx)}
                           onRemove={() => onRemoveAt(realIdx)}
                           onMoveUp={idx > 0 ? () => onMoveQueue(realIdx, realIdx - 1) : undefined}
@@ -1353,10 +1438,11 @@ const QueueRow: React.FC<{
   active: boolean;
   played: boolean;
   showLen: boolean;
+  djTag?: string;
   onClick: () => void;
   onRemove?: () => void;
   onMoveUp?: () => void;
-}> = ({ song, active, played, showLen, onClick, onRemove, onMoveUp }) => (
+}> = ({ song, active, played, showLen, djTag, onClick, onRemove, onMoveUp }) => (
   <div
     onClick={onClick}
     style={{
@@ -1375,6 +1461,22 @@ const QueueRow: React.FC<{
       <div className="t-title-sm ellipsis" style={{ color: '#fff', fontSize: 13 }}>{song.title}</div>
       <div className="t-body-sm ellipsis" style={{ color: 'rgba(255,255,255,0.6)', fontSize: 11.5 }}>{song.artistText}</div>
     </div>
+    {djTag && (
+      <span
+        className="tnum"
+        style={{
+          fontSize: 10,
+          fontWeight: 600,
+          padding: '2px 6px',
+          borderRadius: 99,
+          background: 'rgba(255,255,255,0.12)',
+          color: 'rgba(255,255,255,0.85)',
+          whiteSpace: 'nowrap',
+        }}
+      >
+        {djTag}
+      </span>
+    )}
     {showLen && song.durationSec > 0 && (
       <span className="t-label-sm tnum" style={{ color: 'rgba(255,255,255,0.5)' }}>{formatTime(song.durationSec)}</span>
     )}

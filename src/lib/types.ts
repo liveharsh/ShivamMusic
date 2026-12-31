@@ -302,6 +302,8 @@ export type BackdropStyle = 'DEFAULT' | 'AURORA' | 'MESH' | 'AMBIENT';
 export type LyricsColor = 'WHITE' | 'SPECTRUM' | 'ACCENT' | 'COVER';
 export type HomeHeader = 'GREETING' | 'NONE' | 'NOW_PLAYING';
 
+export type DjArc = 'STEADY' | 'BUILD_UP' | 'WIND_DOWN';
+
 export interface AppSettings {
   themeMode: ThemeMode;
   pureBlack: boolean;
@@ -402,6 +404,8 @@ export interface AppSettings {
   libraryHiddenTabs: string[];
 
   crossfadeSec: number;
+  djMode?: boolean;
+  djArc?: DjArc;
   autoRadio: boolean;
   playbackSpeed: number;
   explicitHide: boolean;
